@@ -4,8 +4,9 @@ use std::{
     str::Chars,
 };
 
-use crate::parser::Token::{Equals, RawValue};
+use crate::parser::Token::{DoubleQuotedValue, Equals, RawValue};
 
+const ROOT_SECTION: &'static str = "_root";
 pub enum ParseError {
     Else(&'static str),
     UnknownToken(char),
@@ -38,6 +39,13 @@ impl<'a> Tokenizer<'a> {
     }
 }
 
+fn is_valid_identifier(name: &str) -> bool {
+    if name.len() < 1 {
+        return false;
+    }
+    name.chars()
+        .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '-')
+}
 impl<'a> Iterator for Tokenizer<'a> {
     type Item = Result<Token<'a>, &'static str>;
 
@@ -139,7 +147,7 @@ impl<'a> Iterator for Tokenizer<'a> {
     }
 }
 pub struct ConfParser<'a> {
-    tokenizer: Tokenizer<'a>,
+    tokenizer: Peekable<Tokenizer<'a>>,
 }
 
 pub struct Row<'a> {
@@ -149,7 +157,7 @@ pub struct Row<'a> {
 
 pub struct Section<'a> {
     name: &'a str,
-    rows: HashMap<&'a str, &'a str>,
+    rows: HashMap<&'a str, Option<&'a str>>,
 }
 
 pub struct ParsedConfTree<'a> {
@@ -159,14 +167,108 @@ pub struct ParsedConfTree<'a> {
 impl<'a> ConfParser<'a> {
     pub fn new(input: &'a str) -> Self {
         Self {
-            tokenizer: Tokenizer::new(input),
+            tokenizer: Tokenizer::new(input).peekable(),
         }
     }
 
-    pub fn parse(&mut self) -> Result<ParsedConfTree<'a>, &'a str> {
-        // let mut sections
+    fn parse_row(
+        &mut self,
+        key_name: &'a str,
+        section: &mut Section<'a>,
+    ) -> Result<(), &'static str> {
+        // key_name is already consumed
+        if !is_valid_identifier(key_name) {
+            println!("!!! key_name: {key_name}");
+            return Err("invalid key name");
+        }
 
-        todo!()
+        let token = match self.tokenizer.next() {
+            None => return Err("expected '=' but got EOF"),
+            Some(token) => token?,
+        };
+
+        let line = match token {
+            Equals(line) => line,
+            _ => return Err("Expected '=' but got something else"),
+        };
+
+        let peeked_token = match self.tokenizer.peek() {
+            // got EOF
+            None => {
+                section.rows.insert(key_name, None);
+                return Ok(());
+            }
+            Some(token) => match token {
+                Ok(token) => token,
+                Err(err) => return Err(err),
+            },
+        };
+
+        let raw_value = match peeked_token {
+            RawValue(value, next_line) => {
+                if line != *next_line {
+                    //NOTE; this is next line after the key
+                    //put None value of this key and return
+                    section.rows.insert(key_name, None);
+                    return Ok(());
+                }
+                if let RawValue(val, _) = self.tokenizer.next().unwrap().unwrap() {
+                    val
+                } else {
+                    unreachable!()
+                }
+            }
+            Token::DoubleQuotedValue(val, next_line) => {
+                if *next_line != line {
+                    // DoubleQuotedValue must be in same line only
+                    return Err("Double quoted Values found in wrong place");
+                }
+
+                if let DoubleQuotedValue(val, _) = self.tokenizer.next().unwrap().unwrap() {
+                    val
+                } else {
+                    unreachable!()
+                }
+            }
+            Token::SectionIdentifier(_, _) => {
+                // next line is encountered, put None for the value and return
+                section.rows.insert(key_name, None);
+                return Ok(());
+            }
+            Equals(_) => return Err("Unexpected '=' found"),
+        };
+
+        section.rows.insert(key_name, Some(raw_value));
+        Ok(())
+    }
+
+    pub fn parse(&mut self) -> Result<ParsedConfTree<'a>, &'a str> {
+        let mut sections: HashMap<&'a str, Section<'a>> = HashMap::new();
+
+        while let Some(res) = self.tokenizer.next() {
+            let token = res?;
+
+            match token {
+                RawValue(key_name, _) => match sections.get_mut(ROOT_SECTION) {
+                    // NOTE: root section
+                    None => {
+                        let mut section: Section<'a> = Section {
+                            rows: HashMap::new(),
+                            name: ROOT_SECTION,
+                        };
+                        self.parse_row(key_name, &mut section)?;
+                        sections.insert(ROOT_SECTION, section);
+                    }
+                    Some(section) => {
+                        self.parse_row(key_name, section)?;
+                    }
+                },
+                Token::DoubleQuotedValue(_, _) => return Err("Unexpected DoubleQuotedValue found"),
+                Token::SectionIdentifier(_, _) => todo!(),
+                Equals(_) => return Err("Unexpected '=' found"),
+            }
+        }
+        Ok(ParsedConfTree { sections: sections })
     }
 }
 
@@ -340,5 +442,53 @@ fn line_break_inside_quoted_value_reports_error_and_stops() {
             "input: {input:?}"
         );
         assert_eq!(None, tokenizer.next(), "input: {input:?}");
+    }
+}
+
+#[cfg(test)]
+mod parser_tests {
+    use super::*;
+
+    #[test]
+    fn parses_root_rows_with_and_without_values() {
+        let tree = ConfParser::new("host=localhost\nport=\n fsync =on")
+            .parse()
+            .expect("expected valid root rows");
+
+        assert_eq!(tree.sections.len(), 1);
+        let root = tree
+            .sections
+            .get(ROOT_SECTION)
+            .expect("missing root section");
+        assert_eq!(root.name, ROOT_SECTION);
+        assert_eq!(
+            root.rows,
+            HashMap::from([
+                ("host", Some("localhost")),
+                ("port", None),
+                ("fsync", Some("on"))
+            ]),
+        );
+    }
+    #[test]
+    fn parses_root_rows_with_and_double_quoted_values() {
+        let tree = ConfParser::new("host=\" localhost\"\nport=\n fsync =\"on\"")
+            .parse()
+            .expect("expected valid root rows");
+
+        assert_eq!(tree.sections.len(), 1);
+        let root = tree
+            .sections
+            .get(ROOT_SECTION)
+            .expect("missing root section");
+        assert_eq!(root.name, ROOT_SECTION);
+        assert_eq!(
+            root.rows,
+            HashMap::from([
+                ("host", Some(" localhost")),
+                ("port", None),
+                ("fsync", Some("on"))
+            ]),
+        );
     }
 }
