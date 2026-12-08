@@ -6,11 +6,13 @@ use std::{
 
 pub enum ParseError {
     Else(&'static str),
+    UnknownToken(char),
 }
 
 #[derive(Debug, PartialEq, PartialOrd)]
 pub enum Token<'a> {
     RawValue(&'a str),
+    DoubleQuotedValue(&'a str),
     SectionIdentifier(&'a str),
     Equals,
 }
@@ -84,21 +86,43 @@ impl<'a> Iterator for Tokenizer<'a> {
             '=' => {
                 return Some(Ok(Token::Equals));
             }
-            'a'..='z' | 'A'..='Z' => {
+            '"' => {
                 while let Some((index, ch)) = self.chars.next() {
-                    if !ch.is_alphanumeric() {
-                        println!("found rawvalue: '{}'", &self.input[start_index..index]);
-                        return Some(Ok(Token::RawValue(&self.input[start_index..index])));
+                    if ch == '"' {
+                        return Some(Ok(Token::DoubleQuotedValue(
+                            &self.input[start_index + 1..index],
+                        )));
+                    }
+                    if ch == '\n' || ch == '\r' {
+                        self.consume();
+                        return Some(Err("Expected '\"' but found end of line"));
                     }
                 }
-                return Some(Ok(Token::RawValue(&self.input[start_index..])));
+                return Some(Err("Expected '\"' but found EOF"));
             }
-            _ => todo!(),
+            _ => {
+                let mut end_index: Option<usize> = None;
+                while let Some((index, ch)) = self.chars.next() {
+                    // if ch == '=' || ch == '\n' || ch == '\r' {
+                    if ch == '=' || ch.is_whitespace() {
+                        // TODO: if the value contains `=` or any whitespace, it will break this logic,
+                        // so we need to support Double quoted values to escape `=` and whitespaces
+                        end_index = Some(index);
+                        break;
+                    }
+                }
+
+                if let None = end_index {
+                    return Some(Ok(Token::RawValue(&self.input[start_index..])));
+                }
+                let end_index = end_index.unwrap();
+                return Some(Ok(Token::RawValue(&self.input[start_index..end_index])));
+            }
         }
     }
 }
 pub struct ConfParser<'a> {
-    input: &'a str,
+    tokenizer: Tokenizer<'a>,
 }
 
 pub struct Row<'a> {
@@ -112,5 +136,82 @@ pub struct Section<'a> {
 }
 
 pub struct ParsedConfTree<'a> {
-    sections: HashMap<&'a str, &'a str>,
+    sections: HashMap<&'a str, Section<'a>>,
+}
+
+impl<'a> ConfParser<'a> {
+    pub fn new(input: &'a str) -> Self {
+        Self {
+            tokenizer: Tokenizer::new(input),
+        }
+    }
+
+    pub fn parse(&mut self) -> Result<ParsedConfTree<'a>, &'a str> {
+        // let mut sections
+
+        todo!()
+    }
+}
+
+#[test]
+pub fn basic_it_works() {
+    use crate::parser::{Token, Tokenizer};
+    let input = "[ db ]";
+    let mut tokenizer = Tokenizer::new(input);
+    assert_eq!(Some(Ok(Token::SectionIdentifier("db"))), tokenizer.next());
+}
+
+#[test]
+pub fn invalid_newline_catch_error() {
+    use crate::parser::Tokenizer;
+    let input = "[ db \nk1=v1";
+    let mut tokenizer = Tokenizer::new(input);
+    assert_eq!(
+        Some(Err("Expected ']' but found end of line")),
+        tokenizer.next()
+    );
+}
+
+#[test]
+pub fn raw_key_returns_successfully() {
+    use crate::parser::{Token, Tokenizer};
+    let input = "kdfsdf   ==";
+
+    let mut tokenizer = Tokenizer::new(input);
+
+    assert_eq!(Some(Ok(Token::RawValue("kdfsdf"))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::Equals)), tokenizer.next());
+    assert_eq!(Some(Ok(Token::Equals)), tokenizer.next());
+}
+#[test]
+pub fn raw_key_valuereturns_successfully() {
+    use crate::parser::{Token, Tokenizer};
+    let input = "kdfsdf   ==   mohit  123 =  true";
+
+    let mut tokenizer = Tokenizer::new(input);
+
+    assert_eq!(Some(Ok(Token::RawValue("kdfsdf"))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::Equals)), tokenizer.next());
+    assert_eq!(Some(Ok(Token::Equals)), tokenizer.next());
+    assert_eq!(Some(Ok(Token::RawValue("mohit"))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::RawValue("123"))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::Equals)), tokenizer.next());
+    assert_eq!(Some(Ok(Token::RawValue("true"))), tokenizer.next());
+    assert_eq!(None, tokenizer.next());
+}
+
+#[test]
+pub fn double_quoted_value_returns_successfully() {
+    use crate::parser::{Token, Tokenizer};
+    let input = "kdfsdf   =\" this is a sentence \"  ";
+
+    let mut tokenizer = Tokenizer::new(input);
+
+    assert_eq!(Some(Ok(Token::RawValue("kdfsdf"))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::Equals)), tokenizer.next());
+    assert_eq!(
+        Some(Ok(Token::DoubleQuotedValue(" this is a sentence "))),
+        tokenizer.next()
+    );
+    assert_eq!(None, tokenizer.next());
 }
