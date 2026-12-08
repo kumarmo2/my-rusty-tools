@@ -263,3 +263,82 @@ k1= v1
     assert_eq!(Some(Ok(Equals(4))), tokenizer.next());
     assert_eq!(Some(Ok(RawValue("v2", 4))), tokenizer.next());
 }
+
+#[test]
+fn empty_and_whitespace_only_inputs_produce_no_tokens() {
+    for input in ["", " \t\r\n  "] {
+        let mut tokenizer = Tokenizer::new(input);
+        assert_eq!(None, tokenizer.next(), "input: {input:?}");
+        assert_eq!(None, tokenizer.next(), "input: {input:?}");
+    }
+}
+
+#[test]
+fn section_name_is_trimmed_and_uses_its_line_number() {
+    let tokens: Vec<_> = Tokenizer::new("\n\n\t[\t database settings \t]").collect();
+
+    assert_eq!(
+        tokens,
+        vec![Ok(Token::SectionIdentifier("database settings", 3))]
+    );
+}
+
+#[test]
+fn empty_quoted_value_is_preserved() {
+    let tokens: Vec<_> = Tokenizer::new("name=\"\"").collect();
+
+    assert_eq!(
+        tokens,
+        vec![
+            Ok(RawValue("name", 1)),
+            Ok(Equals(1)),
+            Ok(Token::DoubleQuotedValue("", 1)),
+        ]
+    );
+}
+
+#[test]
+fn quoted_delimiters_stay_in_one_token_and_tokenization_continues() {
+    let tokens: Vec<_> = Tokenizer::new("expr=\"[a=b] \t c\"\nnext=ok").collect();
+
+    assert_eq!(
+        tokens,
+        vec![
+            Ok(RawValue("expr", 1)),
+            Ok(Equals(1)),
+            Ok(Token::DoubleQuotedValue("[a=b] \t c", 1)),
+            Ok(RawValue("next", 2)),
+            Ok(Equals(2)),
+            Ok(RawValue("ok", 2)),
+        ]
+    );
+}
+
+#[test]
+fn unterminated_section_at_eof_reports_error() {
+    let mut tokenizer = Tokenizer::new("[database");
+
+    assert_eq!(Some(Err("Expected ']' but found EOF")), tokenizer.next());
+    assert_eq!(None, tokenizer.next());
+}
+
+#[test]
+fn unterminated_quoted_value_at_eof_reports_error() {
+    let mut tokenizer = Tokenizer::new("\"unfinished");
+
+    assert_eq!(Some(Err("Expected '\"' but found EOF")), tokenizer.next());
+    assert_eq!(None, tokenizer.next());
+}
+
+#[test]
+fn line_break_inside_quoted_value_reports_error_and_stops() {
+    for input in ["\"unfinished\nnext=ok", "\"unfinished\rnext=ok"] {
+        let mut tokenizer = Tokenizer::new(input);
+        assert_eq!(
+            Some(Err("Expected '\"' but found end of line")),
+            tokenizer.next(),
+            "input: {input:?}"
+        );
+        assert_eq!(None, tokenizer.next(), "input: {input:?}");
+    }
+}
