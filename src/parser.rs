@@ -4,6 +4,8 @@ use std::{
     str::Chars,
 };
 
+use crate::parser::Token::{Equals, RawValue};
+
 pub enum ParseError {
     Else(&'static str),
     UnknownToken(char),
@@ -11,14 +13,15 @@ pub enum ParseError {
 
 #[derive(Debug, PartialEq, PartialOrd)]
 pub enum Token<'a> {
-    RawValue(&'a str),
-    DoubleQuotedValue(&'a str),
-    SectionIdentifier(&'a str),
-    Equals,
+    RawValue(&'a str, usize),
+    DoubleQuotedValue(&'a str, usize),
+    SectionIdentifier(&'a str, usize),
+    Equals(usize),
 }
 
 pub struct Tokenizer<'a> {
     input: &'a str,
+    line: usize,
     chars: Peekable<Enumerate<Chars<'a>>>,
 }
 
@@ -26,6 +29,7 @@ impl<'a> Tokenizer<'a> {
     pub fn new(input: &'a str) -> Self {
         Self {
             input: input,
+            line: 1,
             chars: input.chars().enumerate().peekable(),
         }
     }
@@ -41,6 +45,14 @@ impl<'a> Iterator for Tokenizer<'a> {
         while let Some((_, ch)) = self.chars.peek() {
             if !ch.is_whitespace() {
                 break;
+            }
+            println!(
+                "skipping whitespace at line: {}, is_newline: {}",
+                self.line,
+                (*ch == '\r' || *ch == '\n')
+            );
+            if ch == &'\r' || ch == &'\n' {
+                self.line += 1;
             }
             self.chars.next();
         }
@@ -61,9 +73,7 @@ impl<'a> Iterator for Tokenizer<'a> {
                             break;
                         }
                         '\n' | '\r' => {
-                            println!("!!! found newline");
                             self.consume();
-                            println!(">>> returning error");
                             return Some(Err("Expected ']' but found end of line"));
                         }
                         _ => {}
@@ -81,16 +91,19 @@ impl<'a> Iterator for Tokenizer<'a> {
                 self.chars.next();
                 return Some(Ok(Token::SectionIdentifier(
                     &self.input[start_index + 1..end_index].trim(),
+                    self.line,
                 )));
             }
             '=' => {
-                return Some(Ok(Token::Equals));
+                println!("matched '=' at line: {}", self.line);
+                return Some(Ok(Token::Equals(self.line)));
             }
             '"' => {
                 while let Some((index, ch)) = self.chars.next() {
                     if ch == '"' {
                         return Some(Ok(Token::DoubleQuotedValue(
                             &self.input[start_index + 1..index],
+                            self.line,
                         )));
                     }
                     if ch == '\n' || ch == '\r' {
@@ -102,21 +115,25 @@ impl<'a> Iterator for Tokenizer<'a> {
             }
             _ => {
                 let mut end_index: Option<usize> = None;
-                while let Some((index, ch)) = self.chars.next() {
-                    // if ch == '=' || ch == '\n' || ch == '\r' {
-                    if ch == '=' || ch.is_whitespace() {
+                while let Some((index, ch)) = self.chars.peek() {
+                    if *ch == '=' || ch.is_whitespace() {
+                        println!("'=' is found: {}, index: {}", *ch == '=', index);
                         // TODO: if the value contains `=` or any whitespace, it will break this logic,
                         // so we need to support Double quoted values to escape `=` and whitespaces
-                        end_index = Some(index);
+                        end_index = Some(*index);
                         break;
                     }
+                    _ = self.chars.next();
                 }
 
                 if let None = end_index {
-                    return Some(Ok(Token::RawValue(&self.input[start_index..])));
+                    return Some(Ok(Token::RawValue(&self.input[start_index..], self.line)));
                 }
                 let end_index = end_index.unwrap();
-                return Some(Ok(Token::RawValue(&self.input[start_index..end_index])));
+                return Some(Ok(Token::RawValue(
+                    &self.input[start_index..end_index],
+                    self.line,
+                )));
             }
         }
     }
@@ -158,7 +175,10 @@ pub fn basic_it_works() {
     use crate::parser::{Token, Tokenizer};
     let input = "[ db ]";
     let mut tokenizer = Tokenizer::new(input);
-    assert_eq!(Some(Ok(Token::SectionIdentifier("db"))), tokenizer.next());
+    assert_eq!(
+        Some(Ok(Token::SectionIdentifier("db", 1))),
+        tokenizer.next()
+    );
 }
 
 #[test]
@@ -179,9 +199,9 @@ pub fn raw_key_returns_successfully() {
 
     let mut tokenizer = Tokenizer::new(input);
 
-    assert_eq!(Some(Ok(Token::RawValue("kdfsdf"))), tokenizer.next());
-    assert_eq!(Some(Ok(Token::Equals)), tokenizer.next());
-    assert_eq!(Some(Ok(Token::Equals)), tokenizer.next());
+    assert_eq!(Some(Ok(Token::RawValue("kdfsdf", 1))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::Equals(1))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::Equals(1))), tokenizer.next());
 }
 #[test]
 pub fn raw_key_valuereturns_successfully() {
@@ -190,13 +210,13 @@ pub fn raw_key_valuereturns_successfully() {
 
     let mut tokenizer = Tokenizer::new(input);
 
-    assert_eq!(Some(Ok(Token::RawValue("kdfsdf"))), tokenizer.next());
-    assert_eq!(Some(Ok(Token::Equals)), tokenizer.next());
-    assert_eq!(Some(Ok(Token::Equals)), tokenizer.next());
-    assert_eq!(Some(Ok(Token::RawValue("mohit"))), tokenizer.next());
-    assert_eq!(Some(Ok(Token::RawValue("123"))), tokenizer.next());
-    assert_eq!(Some(Ok(Token::Equals)), tokenizer.next());
-    assert_eq!(Some(Ok(Token::RawValue("true"))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::RawValue("kdfsdf", 1))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::Equals(1))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::Equals(1))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::RawValue("mohit", 1))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::RawValue("123", 1))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::Equals(1))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::RawValue("true", 1))), tokenizer.next());
     assert_eq!(None, tokenizer.next());
 }
 
@@ -207,11 +227,39 @@ pub fn double_quoted_value_returns_successfully() {
 
     let mut tokenizer = Tokenizer::new(input);
 
-    assert_eq!(Some(Ok(Token::RawValue("kdfsdf"))), tokenizer.next());
-    assert_eq!(Some(Ok(Token::Equals)), tokenizer.next());
+    assert_eq!(Some(Ok(Token::RawValue("kdfsdf", 1))), tokenizer.next());
+    assert_eq!(Some(Ok(Token::Equals(1))), tokenizer.next());
     assert_eq!(
-        Some(Ok(Token::DoubleQuotedValue(" this is a sentence "))),
+        Some(Ok(Token::DoubleQuotedValue(" this is a sentence ", 1))),
         tokenizer.next()
     );
     assert_eq!(None, tokenizer.next());
+}
+
+#[test]
+pub fn kv_basic_test() {
+    let input = "k1=v1";
+
+    let mut tokenizer = Tokenizer::new(input);
+    assert_eq!(Some(Ok(RawValue("k1", 1))), tokenizer.next());
+    assert_eq!(Some(Ok(Equals(1))), tokenizer.next());
+    assert_eq!(Some(Ok(RawValue("v1", 1))), tokenizer.next());
+}
+
+#[test]
+pub fn multiline_token_test() {
+    let input = "
+k1= v1
+
+   k2=v2
+";
+
+    let mut tokenizer = Tokenizer::new(input);
+    assert_eq!(Some(Ok(RawValue("k1", 2))), tokenizer.next());
+    assert_eq!(Some(Ok(Equals(2))), tokenizer.next());
+    assert_eq!(Some(Ok(RawValue("v1", 2))), tokenizer.next());
+
+    assert_eq!(Some(Ok(RawValue("k2", 4))), tokenizer.next());
+    assert_eq!(Some(Ok(Equals(4))), tokenizer.next());
+    assert_eq!(Some(Ok(RawValue("v2", 4))), tokenizer.next());
 }
