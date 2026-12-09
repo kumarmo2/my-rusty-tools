@@ -4,7 +4,7 @@ use std::{
     str::Chars,
 };
 
-use crate::parser::Token::{DoubleQuotedValue, Equals, RawValue};
+use crate::parser::Token::{DoubleQuotedValue, Equals, RawValue, SectionIdentifier};
 
 const ROOT_SECTION: &'static str = "_root";
 pub enum ParseError {
@@ -103,7 +103,6 @@ impl<'a> Iterator for Tokenizer<'a> {
                 )));
             }
             '=' => {
-                println!("matched '=' at line: {}", self.line);
                 return Some(Ok(Token::Equals(self.line)));
             }
             '"' => {
@@ -171,14 +170,37 @@ impl<'a> ConfParser<'a> {
         }
     }
 
+    fn parse_section(&mut self, section: &mut Section<'a>) -> Result<(), &'static str> {
+        // NOTE: the section_name is already consumed
+        loop {
+            match self.tokenizer.peek() {
+                None => return Ok(()), // EOF reached, this is an empty section
+                Some(res) => match res {
+                    Err(err) => return Err(err), // Parsing error
+                    Ok(token) => match token {
+                        SectionIdentifier(_, _) => return Ok(()), // Another section started, so we can stop parsing this section.
+                        RawValue(_, _) => (),                     // Key value pair, so continue
+                        _ => return Err("Unexpected token found"),
+                    },
+                },
+            }
+
+            let key_name = match self.tokenizer.next().unwrap().unwrap() {
+                RawValue(key_name, _) => key_name,
+                _ => unreachable!(),
+            };
+
+            _ = self.parse_row(key_name, section)?;
+        }
+    }
+
     fn parse_row(
         &mut self,
         key_name: &'a str,
         section: &mut Section<'a>,
     ) -> Result<(), &'static str> {
-        // key_name is already consumed
+        // NOTE: key_name is already consumed
         if !is_valid_identifier(key_name) {
-            println!("!!! key_name: {key_name}");
             return Err("invalid key name");
         }
 
@@ -264,7 +286,19 @@ impl<'a> ConfParser<'a> {
                     }
                 },
                 Token::DoubleQuotedValue(_, _) => return Err("Unexpected DoubleQuotedValue found"),
-                Token::SectionIdentifier(_, _) => todo!(),
+                Token::SectionIdentifier(section_name, _) => match sections.get_mut(section_name) {
+                    None => {
+                        let mut section = Section {
+                            name: section_name,
+                            rows: HashMap::new(),
+                        };
+                        self.parse_section(&mut section)?;
+                        sections.insert(section_name, section);
+                    }
+                    Some(section) => {
+                        self.parse_section(section)?;
+                    }
+                },
                 Equals(_) => return Err("Unexpected '=' found"),
             }
         }
@@ -490,5 +524,51 @@ mod parser_tests {
                 ("fsync", Some("on"))
             ]),
         );
+    }
+
+    #[test]
+    fn parse_section_basic() {
+        let inputs = vec!["[db]\n host=localhost\n", "[db]\n host=localhost"];
+        let expected = HashMap::from([("host", Some("localhost"))]);
+
+        for input in inputs {
+            let tree = ConfParser::new(input)
+                .parse()
+                .expect("expected valid section rows");
+            assert_eq!(tree.sections.len(), 1);
+
+            let db_section = tree
+                .sections
+                .get("db")
+                .expect("expected [db] section to be found");
+
+            assert_eq!(db_section.rows, expected);
+        }
+    }
+    #[test]
+    fn parse_section_multiple_sections() {
+        let input = "[db]\n host=localhost\n   [redis] host=192.168.1.1\n port=6789";
+        let expected_db_section = HashMap::from([("host", Some("localhost"))]);
+        let expected_redis_section =
+            HashMap::from([("host", Some("192.168.1.1")), ("port", Some("6789"))]);
+
+        let tree = ConfParser::new(input)
+            .parse()
+            .expect("expected valid section rows");
+        assert_eq!(tree.sections.len(), 2);
+
+        let db_section = tree
+            .sections
+            .get("db")
+            .expect("expected [db] section to be found");
+
+        assert_eq!(db_section.rows, expected_db_section);
+
+        let redis_section = tree
+            .sections
+            .get("redis")
+            .expect("expected [redis] section to be found");
+
+        assert_eq!(redis_section.rows, expected_redis_section);
     }
 }
