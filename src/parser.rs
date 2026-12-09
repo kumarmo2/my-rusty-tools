@@ -96,7 +96,7 @@ impl<'a> Iterator for Tokenizer<'a> {
                     Some(index) => index,
                 };
 
-                self.chars.next();
+                // self.chars.next();
                 return Some(Ok(Token::SectionIdentifier(
                     &self.input[start_index + 1..end_index].trim(),
                     self.line,
