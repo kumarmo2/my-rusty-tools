@@ -54,11 +54,6 @@ impl<'a> Iterator for Tokenizer<'a> {
             if !ch.is_whitespace() {
                 break;
             }
-            println!(
-                "skipping whitespace at line: {}, is_newline: {}",
-                self.line,
-                (*ch == '\r' || *ch == '\n')
-            );
             if ch == &'\r' || ch == &'\n' {
                 self.line += 1;
             }
@@ -124,7 +119,6 @@ impl<'a> Iterator for Tokenizer<'a> {
                 let mut end_index: Option<usize> = None;
                 while let Some((index, ch)) = self.chars.peek() {
                     if *ch == '=' || ch.is_whitespace() {
-                        println!("'=' is found: {}, index: {}", *ch == '=', index);
                         // TODO: if the value contains `=` or any whitespace, it will break this logic,
                         // so we need to support Double quoted values to escape `=` and whitespaces
                         end_index = Some(*index);
@@ -157,6 +151,12 @@ pub struct Row<'a> {
 pub struct Section<'a> {
     name: &'a str,
     rows: HashMap<&'a str, Option<&'a str>>,
+}
+
+impl<'a> AsRef<HashMap<&'a str, Option<&'a str>>> for Section<'a> {
+    fn as_ref(&self) -> &HashMap<&'a str, Option<&'a str>> {
+        &self.rows
+    }
 }
 
 pub struct ParsedConfTree<'a> {
@@ -227,7 +227,7 @@ impl<'a> ConfParser<'a> {
         };
 
         let raw_value = match peeked_token {
-            RawValue(value, next_line) => {
+            RawValue(_, next_line) => {
                 if line != *next_line {
                     //NOTE; this is next line after the key
                     //put None value of this key and return
@@ -240,7 +240,7 @@ impl<'a> ConfParser<'a> {
                     unreachable!()
                 }
             }
-            Token::DoubleQuotedValue(val, next_line) => {
+            Token::DoubleQuotedValue(_, next_line) => {
                 if *next_line != line {
                     // DoubleQuotedValue must be in same line only
                     return Err("Double quoted Values found in wrong place");
@@ -303,6 +303,12 @@ impl<'a> ConfParser<'a> {
             }
         }
         Ok(ParsedConfTree { sections: sections })
+    }
+}
+
+impl<'a> AsRef<HashMap<&'a str, Section<'a>>> for ParsedConfTree<'a> {
+    fn as_ref(&self) -> &HashMap<&'a str, Section<'a>> {
+        &self.sections
     }
 }
 
